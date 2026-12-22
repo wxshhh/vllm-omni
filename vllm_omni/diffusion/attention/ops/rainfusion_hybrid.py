@@ -18,6 +18,8 @@ from functools import lru_cache
 
 import torch
 
+from vllm_omni.diffusion.attention.ops.mindiesd_bsa import native_mask_forward
+
 SpanSpec = tuple[int, tuple[int, int, int]]
 
 
@@ -170,27 +172,6 @@ def block_mask(
     return mask
 
 
-def _native_mask_forward(query, key, value, mask, scale, inner_precise):
-    from mindiesd.layers import _custom_ops  # noqa: F401
-
-    out, _ = torch.ops.mindiesd.block_sparse_attention(
-        query=query.transpose(1, 2).contiguous(),
-        key=key.transpose(1, 2).contiguous(),
-        value=value.transpose(1, 2).contiguous(),
-        block_sparse_mask=mask.to(torch.int8).contiguous(),
-        block_shape=[128, 128],
-        q_input_layout="BNSD",
-        kv_input_layout="BNSD",
-        num_key_value_heads=query.shape[2],
-        scale_value=scale,
-        inner_precise=inner_precise,
-        actual_seq_lengths=[query.shape[1]],
-        actual_seq_lengths_kv=[key.shape[1]],
-        softmax_lse_flag=0,
-    )
-    return out.transpose(1, 2)
-
-
 def hybrid_attention(
     query: torch.Tensor,
     key: torch.Tensor,
@@ -236,7 +217,7 @@ def hybrid_attention(
             inner_precise = 1
         elif kernel_dtype != "bf16":
             raise ValueError("hybrid RF kernel_dtype must be fp16 or bf16")
-        sparse_out = _native_mask_forward(sparse_q, sparse_k, sparse_v, mask, kernel_scale, inner_precise)
+        sparse_out = native_mask_forward(sparse_q, sparse_k, sparse_v, mask, kernel_scale, inner_precise)
         sparse_out = sparse_out.to(output_dtype) * restore_scale
         out.index_copy_(1, plan.sparse_queries, sparse_out)
     return out

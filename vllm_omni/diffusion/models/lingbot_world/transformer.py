@@ -1092,6 +1092,7 @@ class CameraModulationCache:
 class CausalLingBotWorldTransformer3DModel(nn.Module):
     """Checkpoint-compatible causal LingBot World video transformer."""
 
+    bsa_keep_ratio: tuple[int, int] | None = None
     _repeated_blocks = ["LingBotAttentionBlock"]
     packed_modules_mapping = {"qkv": ["q", "k", "v"]}
     _layerwise_offload_blocks_attrs = ["blocks"]
@@ -1695,7 +1696,23 @@ class CausalLingBotWorldTransformer3DModel(nn.Module):
                 # prepare() already owns these exact valid lengths on the CPU.
                 # Keep them forward-local: max_seq_len includes padded capacity.
                 lengths = (int(forward_context.query_len), int(forward_context.kv_len))
-                cache.self_attention = [entry._replace(npu_lengths=lengths) for entry in cache.self_attention]
+                if self.bsa_keep_ratio is None:
+                    cache.self_attention = [entry._replace(npu_lengths=lengths) for entry in cache.self_attention]
+                else:
+                    from vllm_omni.diffusion.models.lingbot_world.block_sparse import prepare_bsa
+
+                    table, plan = prepare_bsa(
+                        forward_context,
+                        tokens_per_frame=tokens_per_frame,
+                        current_start=current_start,
+                        sink_tokens=sink_tokens,
+                        window_frames=self.config.sliding_window_num_frames,
+                        keep_ratio=self.bsa_keep_ratio,
+                    )
+                    cache.self_attention = [
+                        entry._replace(npu_lengths=lengths, block_table=table, npu_bsa=plan)
+                        for entry in cache.self_attention
+                    ]
         sp_size = self.blocks[0].self_attn.ulysses_world_size
         global_tokens = patched_frames * tokens_per_frame
         hidden_dim = hidden_states.shape[-1]

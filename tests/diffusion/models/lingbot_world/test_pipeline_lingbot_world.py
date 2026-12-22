@@ -3336,3 +3336,28 @@ def test_ar_text_projection_activates_offloaded_transformer(monkeypatch, fail):
     count = len(events)
     pipeline._ar_text_caches(embeds, condition_revision="prompt")
     assert len(events) == count  # Cache hit must not reload transformer weights.
+
+
+@pytest.mark.parametrize(
+    "settings,message",
+    [
+        ({"lingbot_bsa_keep_ratio": 0.5}, "Ascend A5"),
+        ({"lingbot_max_pixel_area": 768 * 1280}, "Ascend A5"),
+        ({"lingbot_max_pixel_area": True}, "positive integer"),
+        ({"lingbot_bsa_keep_ratio": 0}, "keep_ratio"),
+    ],
+)
+def test_npu_options_reject_unsupported_config_before_loading(settings, message):
+    with pytest.raises(ValueError, match=message):
+        _pipeline(lingbot_pipeline, od_config=_od_config(model_config=settings))
+    assert not lingbot_pipeline._loader_state.prefetch_calls
+
+
+def test_high_resolution_is_opt_in_for_stepwise_only():
+    pipeline = _pipeline(lingbot_pipeline, od_config=_od_config(model_config={"lingbot_bsa_keep_ratio": 1.0}))
+    assert pipeline.transformer.bsa_keep_ratio is None
+    request = _RequestBatch(_prompt(), _SamplingParams(height=768, width=1280, num_frames=9))
+    with pytest.raises(ValueError, match="pixel area"):
+        pipeline._parse_request(request)
+    parsed = pipeline._parse_request(request, max_pixel_area=768 * 1280)
+    assert (parsed.height, parsed.width) == (768, 1280)
